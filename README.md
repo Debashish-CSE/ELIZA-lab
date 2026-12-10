@@ -8,11 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-115e59.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Debashish-CSE/ELIZA-lab?logo=github&color=0284c7)](https://github.com/Debashish-CSE/Eliza-lab/releases)
-[![Build](https://github.com/Debashish-CSE/ELIZA-lab/actions/workflows/release.yml/badge.svg)](https://github.com/YOUR-USERNAME/eliza-lab/actions/workflows/release.yml)
-[![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri%202-FFC131?logo=tauri&logoColor=black)](https://tauri.app)
-[![React](https://img.shields.io/badge/Frontend-React%2018-61DAFB?logo=react&logoColor=black)](https://react.dev)
-[![FastAPI](https://img.shields.io/badge/Engine-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![PyTorch](https://img.shields.io/badge/ML-PyTorch%20%7C%20scikit--learn-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org)
+
 
 *One desktop app for data → preprocessing → features → model → evaluation → paper-ready results. Runs locally on your own GPU.*
 
