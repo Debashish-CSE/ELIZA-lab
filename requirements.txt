@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+python-multipart
+numpy
+pandas
+scipy
+scikit-learn
+pillow
+scikit-image
+nltk
+transformers>=4.44
+sentencepiece
+protobuf
+cloudpickle
+vaderSentiment
+afinn
+stanza

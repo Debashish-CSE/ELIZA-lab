@@ -1,0 +1,39 @@
+name: Build ELIZA Lab MSI
+on:
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install fastapi httpx python-multipart numpy pandas scipy scikit-learn pillow scikit-image nltk cloudpickle vaderSentiment afinn
+      - run: python tests/smoke_test.py
+  msi:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - name: Fetch uv (bundled so users need no Python)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip -OutFile uv.zip
+          Expand-Archive uv.zip -DestinationPath uvx
+          Copy-Item (Get-ChildItem uvx -Recurse -Filter uv.exe | Select-Object -First 1).FullName src-tauri/binaries/uv.exe
+      - run: npm install
+      - run: npm --prefix frontend install
+      - run: npx tauri build --bundles msi
+      - uses: actions/upload-artifact@v4
+        with: { name: ELIZA-Lab-msi, path: src-tauri/target/release/bundle/msi/*.msi }
+      - name: Publish release (tag builds)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: src-tauri/target/release/bundle/msi/*.msi }
