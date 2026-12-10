@@ -7,8 +7,8 @@
 **From hypothesis to paper-ready results — describe an experiment in plain language, and ELIZA Lab builds, runs, evaluates and documents it.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-115e59.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/Debashish-CSE/Eliza-lab?logo=github&color=0284c7)](https://github.com/Debashish-CSE/Eliza-lab/releases)
-[![Build](https://github.com/YOUR-USERNAME/eliza-lab/actions/workflows/release.yml/badge.svg)](https://github.com/YOUR-USERNAME/eliza-lab/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/Debashish-CSE/ELIZA-lab?logo=github&color=0284c7)](https://github.com/Debashish-CSE/Eliza-lab/releases)
+[![Build](https://github.com/Debashish-CSE/ELIZA-lab/actions/workflows/release.yml/badge.svg)](https://github.com/YOUR-USERNAME/eliza-lab/actions/workflows/release.yml)
 [![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri%202-FFC131?logo=tauri&logoColor=black)](https://tauri.app)
 [![React](https://img.shields.io/badge/Frontend-React%2018-61DAFB?logo=react&logoColor=black)](https://react.dev)
 [![FastAPI](https://img.shields.io/badge/Engine-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
