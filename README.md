@@ -38,6 +38,11 @@ Pick a domain — **NLP**, **Computer Vision** or **Tabular** — upload a datas
 | **GPU-ready** | PyTorch with CUDA (or CPU fallback), mixed precision and early stopping for transformer fine-tuning. |
 | **Free assistant** | Built-in keyword parser, a local Hugging Face LLM (Qwen 2.5, Phi-3.5), Ollama, or any OpenAI-compatible free tier — no paid API required. |
 | **Efficient** | Single-worker job queue, on-disk feature cache (sweeps, HPO and ablations reuse expensive embeddings) and an indexed dataset registry. |
+| **Projects** | Group experiments by research question, compare them in one table and reopen any run in the workflow. |
+| **Paper to workflow** | Import a paper; the assistant proposes a pipeline with the sentence behind each step, and lists what the app cannot reproduce. |
+| **Notebook import** | Read Jupyter and Colab `.ipynb` files into searchable records, separating recorded results from values inferred from code. |
+| **Models and ensembles** | Classic models, bagging, boosting, voting, stacking, blending and LSTM, BiLSTM and CNN-BiLSTM for text. |
+| **RAG experiments** | Chunking, embeddings, retrieval and answering over your documents, with hit rate and MRR per setting. |
 | **Reproducible** | Every split, seed and search is driven by the run's seed; reports and notebooks record the exact spec and environment. |
 
 ## Installation
@@ -114,11 +119,35 @@ git tag v0.1.0 && git push --tags
 
 | Tab | Purpose |
 |---|---|
-| **Workflow** | Visual pipeline builder with per-step parameters and help text |
-| **Datasets** | Upload, profile and register datasets (duplicates, label conflicts, class balance) |
+| **Projects** | Create projects, choose the active one, compare its experiments |
+| **Workflow** | Top-to-bottom pipeline builder: drag steps, click a box to edit settings, Recommend settings, Ctrl+K command search |
+| **Datasets** | Upload, profile and register datasets; import from local or synced Drive, OneDrive and Dropbox folders |
+| **Paper to flow** | Turn a paper's methodology into a reviewable workflow |
+| **RAG** | Document retrieval and answering experiments |
+| **Notebooks** | Import, search and compare `.ipynb` notebooks |
 | **Experiments** | Run history, metrics, CIs, ablations, learning curves, comparisons, notes and exports |
 | **Models** | Saved pipelines with inference on single inputs or whole files |
-| **Settings** | Assistant provider, theme (light / dark) and engine information |
+| **Settings** | Assistant provider, storage folder for data and models, theme (light / dark) and engine information |
+
+## Importing notebooks
+
+Open **Notebooks**, choose **Import .ipynb** (Jupyter or Colab), then search, inspect or compare the records. Code is parsed, never executed. Metrics, errors and outputs are *recorded* (read from saved outputs); parameters, datasets, preprocessing and models are *inferred* from source and should be checked. Metric detection is pattern based (`name: value` or `name=value`), so metrics shown only in tables or plots are not extracted. The original file is kept unchanged.
+
+## Projects, folder import and recommended settings
+
+Create a project in **Projects** and pick it in the top bar; new runs are saved to it. In **Datasets**, browse local folders, including folders synced by Google Drive for desktop, OneDrive or Dropbox (there is no cloud sign-in). On the **Workflow** canvas, **Recommend settings** proposes a pipeline from dataset size, class balance, text length and the selected model. These are rule-based starting points, not tuned optima. Drag steps onto the canvas, or press **Ctrl+K**.
+
+## Ensembles, sequence models and storage
+
+Bagging, AdaBoost, extra trees, soft voting, stacking and blending are available in every domain. NLP adds LSTM, BiLSTM and CNN-BiLSTM (use the **Word sequences** feature) and **API embeddings**, which send texts to the provider set under Settings > Assistant. **Settings** lets you choose the folder for datasets, runs and downloaded models; restart to apply.
+
+## RAG experiments
+
+The **RAG** tab runs documents, chunking, embeddings, retrieval, answering and evaluation, per project. Test lines are `question | text the right passage contains`; hit rate and MRR are recorded for each setting. These score retrieval only, not answer quality. Answers need a model under Settings > Assistant, and API options send your text to that provider. PDF files are not supported yet.
+
+## Paper to workflow
+
+In **Paper to flow**, upload a paper (.pdf, .txt, .md) and pick the domain. The assistant reads the method and proposes preprocessing, features, model, settings and evaluation. Each step shows the sentence it came from and whether that sentence was found in the paper; anything the app cannot express is listed under *Not reproduced*. Choose **Build this flow**, then add your dataset. Without a model set under Settings > Assistant it falls back to keyword matching, which is much less complete. Only settings stated in the paper are applied; everything else keeps its default. Scanned PDFs, tables and figures are not read. PDFs can also be added in the RAG tab.
 
 ## Assistant
 
@@ -166,11 +195,15 @@ eliza-lab/
 │   ├── stats.py          # Confidence intervals and significance tests
 │   ├── transformers_ml.py# Hugging Face fine-tuning
 │   ├── notebook.py       # Jupyter notebook export
+│   ├── nbimport.py       # .ipynb import and extraction
+│   ├── workspace.py      # Projects, folder import, recommended settings, storage folder
+│   ├── rag.py            # RAG experiments
+│   ├── paper.py          # Paper to workflow
 │   └── assistant.py      # Natural language → experiment spec
 ├── frontend/             # React + TypeScript UI (Vite, Tailwind)
-│   └── src/              # App, Workflow canvas, Pages, store, Setup
+│   └── src/              # App, Workflow canvas, Pages, Projects, Notebooks, Rag, Paper, Palette, store, Setup
 ├── src-tauri/            # Rust shell (window, CSP, engine bootstrap)
-├── tests/                # End-to-end smoke test
+├── tests/                # Smoke, models, notebook import, RAG and paper tests
 ├── .github/workflows/    # Test + MSI release pipeline
 ├── requirements.txt
 └── run.py                # Dev engine launcher
@@ -186,6 +219,10 @@ eliza-lab/
 
 ```bash
 python tests/smoke_test.py
+python tests/models_test.py          # ensembles; LSTM models run only if PyTorch is installed
+python tests/notebook_import_test.py
+python tests/rag_test.py
+python tests/paper_test.py
 ```
 
 The end-to-end smoke test covers hold-out, caching, k-fold, seeds, ablation, learning curves and run comparison. It needs no GPU or PyTorch (the transformer path uses a stub).
@@ -196,7 +233,7 @@ Add a function to the registries in `backend/engine.py` (preprocess, features or
 
 ## Contributing
 
-Contributions are welcome — code, docs, bug reports and feature ideas. Fork the repo, create a branch, make sure `python tests/smoke_test.py` passes, and open a pull request.
+Contributions are welcome — code, docs, bug reports and feature ideas. Fork the repo, create a branch, make sure the scripts in `tests/` pass, and open a pull request.
 
 ## Security
 

@@ -92,10 +92,10 @@ def start_builtin(model):
     if _LLM.get("key") == model or STATE["state"] == "loading": return
     threading.Thread(target=_load_builtin, args=(model,), daemon=True).start()
 
-def llm(cfg, messages):
+def llm(cfg, messages, json_mode=True):
     p = cfg["provider"]
     if p == "ollama":
-        r = _post((cfg["base_url"] or "http://localhost:11434").rstrip("/") + "/api/chat", {"model": cfg["model"] or "qwen2.5:3b", "messages": messages, "stream": False, "format": "json", "options": {"temperature": 0}})
+        r = _post((cfg["base_url"] or "http://localhost:11434").rstrip("/") + "/api/chat", {"model": cfg["model"] or "qwen2.5:3b", "messages": messages, "stream": False, **({"format": "json"} if json_mode else {}), "options": {"temperature": 0}})
         return r["message"]["content"]
     if p == "openai":
         r = _post(cfg["base_url"].rstrip("/") + "/chat/completions", {"model": cfg["model"], "messages": messages, "temperature": 0}, cfg["api_key"])

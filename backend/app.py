@@ -5,7 +5,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
-from . import engine as E, assistant as A, notebook as NB, runner as RN
+from . import engine as E, assistant as A, notebook as NB, runner as RN, nbimport, workspace, rag, paper
 
 def _clean(o):
     if isinstance(o, float): return o if math.isfinite(o) else None
@@ -28,6 +28,11 @@ async def origin_guard(request: Request, call_next):   # a local API must not be
 def vid(x):
     if not re.fullmatch(r"[0-9a-f]{8}", x): raise HTTPException(400, "bad id")
     return x
+
+app.include_router(nbimport.router)
+app.include_router(workspace.router)
+app.include_router(rag.router)
+app.include_router(paper.router)
 
 @app.get("/api/health")
 def health(): return {"ok": True}
@@ -61,6 +66,8 @@ def inspect(i: str):
 @app.post("/api/run")
 def run(spec: dict):
     if spec.get("domain") not in E.DOMAINS or not spec.get("train_id"): raise HTTPException(400, "domain and train_id are required")
+    for k in ("train_id", "test_id"):
+        if spec.get(k): vid(str(spec[k]))      # ids become file paths of pickles
     return {"run_id": RN.start(spec)}
 
 @app.get("/api/runs")

@@ -39,7 +39,8 @@ fn ensure_backend(app: AppHandle, state: State<Backend>, cuda: String) -> Result
         "auto" => { let mut c = Command::new("nvidia-smi"); hide(&mut c); if c.output().map(|o| o.status.success()).unwrap_or(false) { "cu124" } else { "cpu" } }
         "cpu" => "cpu", t => t,
     }.to_string();
-    let marker = data.join(format!("installed-{tag}.ok"));
+    let ver = app.package_info().version.to_string();   // new release => requirements are re-checked
+    let marker = data.join(format!("installed-{tag}-{ver}.ok"));
     if !marker.exists() {
         let _ = app.emit("setup-log", format!("Setting up Python engine (PyTorch: {tag}) ..."));
         if !py.exists() { let mut c = Command::new(&uv); c.args(["venv", venv.to_str().unwrap(), "--python", "3.11"]); run_logged(&app, c)?; }

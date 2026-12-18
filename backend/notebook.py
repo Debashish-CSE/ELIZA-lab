@@ -3,7 +3,7 @@ import ast, json, pprint, time, uuid
 from pathlib import Path
 from . import engine as E
 
-SKIP_FN = {"save_ds", "load_ds", "list_ds", "build_ds", "finish", "demo", "save_model", "list_models", "predict_items", "_idx_read", "_idx_write", "dhash", "prep_tabular"}
+SKIP_FN = {"_home", "_data_root", "save_ds", "load_ds", "list_ds", "build_ds", "finish", "demo", "save_model", "list_models", "predict_items", "_idx_read", "_idx_write", "dhash", "prep_tabular"}
 SKIP_VAR = {"ROOT", "RUNS", "DS_DIR", "RUN_DIR", "IDX"}
 
 def toolkit_source():

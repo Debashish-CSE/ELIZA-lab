@@ -8,7 +8,9 @@ from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer, EN
 from sklearn.svm import LinearSVC, SVC
 from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.naive_bayes import MultinomialNB
-from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier, ExtraTreesClassifier, AdaBoostClassifier, BaggingClassifier, VotingClassifier, StackingClassifier
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.preprocessing import StandardScaler, MinMaxScaler
@@ -16,7 +18,14 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import accuracy_score, precision_recall_fscore_support, confusion_matrix, classification_report
 from PIL import Image, ImageOps
 
-ROOT = Path(os.environ.get("AIRS_DATA", Path(__file__).resolve().parent.parent)) / "workspace"
+def _home(): return Path(os.environ.get("AIRS_DATA", Path(__file__).resolve().parent.parent))
+def _data_root():
+    try:
+        d = Path(json.loads((_home() / "storage.json").read_text(encoding="utf-8"))["dir"]); d.mkdir(parents=True, exist_ok=True)
+        os.environ.update(HF_HOME=str(d / "hf"), TORCH_HOME=str(d / "torch"), STANZA_RESOURCES_DIR=str(d / "stanza"))   # downloads follow the chosen folder
+        return d / "workspace"
+    except Exception: return _home() / "workspace"     # not set, or drive unplugged
+ROOT = _data_root()
 DS_DIR, RUN_DIR = ROOT / "datasets", ROOT / "runs"
 DS_DIR.mkdir(parents=True, exist_ok=True); RUN_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -203,6 +212,71 @@ TAB_FEAT = {
  "pca": ("PCA", "Projects to fewer components.", f_pca, {"n_components": P("int", 10, "Components.")}),
 }
 
+class ApiEmbed:
+    """Embeddings from an OpenAI-compatible API: no model download. Endpoint and key come from Assistant settings. Texts leave this computer."""
+    def __init__(s, model): s.model = model
+    def fit(s, X, y=None): return s
+    def names(s): return []
+    def transform(s, X):
+        import urllib.request
+        c = json.loads((ROOT / "assistant.json").read_text()); out = []
+        for i in range(0, len(X), 64):
+            q = urllib.request.Request(c["base_url"].rstrip("/") + "/embeddings", json.dumps({"model": s.model, "input": [t or " " for t in X[i:i + 64]]}).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + c["api_key"]})
+            with urllib.request.urlopen(q, timeout=120) as r: out += [d["embedding"] for d in json.load(r)["data"]]
+        return np.array(out)
+NLP_FEAT["api_embed"] = ("API embeddings (no download)", "Uses the endpoint and key saved in Settings > Assistant. Sends your texts to that provider.", lambda model="text-embedding-3-small": ApiEmbed(model), {"model": P("str", "text-embedding-3-small", "Embedding model offered by your provider.")})
+
+class TokenIds:
+    """Text -> fixed-length word ids, vocabulary fitted on the training split only."""
+    def __init__(s, max_length=128, vocab=20000): s.ml, s.vs = int(max_length), int(vocab)
+    def fit(s, X, y=None):
+        from collections import Counter
+        s.v = {w: i + 2 for i, (w, _) in enumerate(Counter(w for t in X for w in t.split()).most_common(s.vs))}; return s
+    def transform(s, X):
+        M = np.zeros((len(X), s.ml), np.int64)
+        for i, t in enumerate(X):
+            ids = [s.v.get(w, 1) for w in t.split()][:s.ml]; M[i, :len(ids)] = ids
+        return M
+    def names(s): return []
+NLP_FEAT["token_ids"] = ("Word sequences (for LSTM)", "Required by the LSTM, BiLSTM and CNN-BiLSTM models. Use it alone.", lambda max_length=128, vocab=20000: TokenIds(max_length, vocab), {"max_length": P("int", 128, "Words kept per text."), "vocab": P("int", 20000, "Vocabulary size.")})
+
+class SeqNet(ClassifierMixin, BaseEstimator):
+    def __init__(self, arch="bilstm", embed=128, hidden=128, epochs=8, batch_size=32, lr=1e-3, dropout=0.3, random_state=0):
+        self.arch, self.embed, self.hidden, self.epochs, self.batch_size, self.lr, self.dropout, self.random_state = arch, embed, hidden, epochs, batch_size, lr, dropout, random_state
+    def fit(s, X, y):
+        import torch; from torch import nn
+        torch.manual_seed(s.random_state); X = np.asarray(X, np.int64); s.classes_, yi = np.unique(y, return_inverse=True); dev = "cuda" if torch.cuda.is_available() else "cpu"
+        cnn, bi = s.arch == "cnn_bilstm", s.arch != "lstm"
+        class Net(nn.Module):
+            def __init__(m):
+                super().__init__(); m.e = nn.Embedding(int(X.max()) + 2, s.embed, padding_idx=0)
+                m.c = nn.Conv1d(s.embed, s.embed, 3, padding=1) if cnn else None
+                m.r = nn.LSTM(s.embed, s.hidden, batch_first=True, bidirectional=bi); m.d = nn.Dropout(s.dropout); m.o = nn.Linear(s.hidden * (2 if bi else 1), len(s.classes_))
+            def forward(m, x):
+                h = m.e(x.clamp(max=m.e.num_embeddings - 1))
+                if m.c is not None: h = torch.relu(m.c(h.transpose(1, 2))).transpose(1, 2)
+                return m.o(m.d(m.r(h)[0].masked_fill((x == 0).unsqueeze(-1), -1e4).amax(1)))
+        s.net_ = Net().to(dev); opt = torch.optim.Adam(s.net_.parameters(), lr=s.lr); T, Y = torch.tensor(X), torch.tensor(yi)
+        for _ in range(s.epochs):
+            for b in torch.randperm(len(T)).split(s.batch_size):
+                opt.zero_grad(); nn.functional.cross_entropy(s.net_(T[b].to(dev)), Y[b].to(dev)).backward(); opt.step()
+        s.net_.cpu().eval(); return s
+    def predict_proba(s, X):
+        import torch
+        with torch.no_grad(): return np.concatenate([torch.softmax(s.net_(b), 1).numpy() for b in torch.tensor(np.asarray(X, np.int64)).split(256)])
+    def predict(s, X): return s.classes_[s.predict_proba(X).argmax(1)]
+
+def _bases(): return [("lr", LogisticRegression(max_iter=2000)), ("rf", RandomForestClassifier(random_state=0, n_jobs=-1)), ("et", ExtraTreesClassifier(random_state=0, n_jobs=-1))]
+class Blend(ClassifierMixin, BaseEstimator):
+    """Base models fit on one part of the training data, a logistic meta-model on their probabilities for the held-out part."""
+    def __init__(self, holdout=0.2, random_state=0): self.holdout, self.random_state = holdout, random_state
+    def fit(s, X, y):
+        a, b, c, d = train_test_split(X, y, test_size=s.holdout, stratify=y, random_state=s.random_state)
+        s.m_ = [m.fit(a, c) for _, m in _bases()]; s.meta_ = LogisticRegression(max_iter=2000).fit(s._z(b), d); s.classes_ = s.meta_.classes_; return s
+    def _z(s, X): return np.hstack([m.predict_proba(X) for m in s.m_])
+    def predict_proba(s, X): return s.meta_.predict_proba(s._z(X))
+    def predict(s, X): return s.meta_.predict(s._z(X))
+
 # ---- Models ----
 def mk(cls, fix=None, conv=None):
     def b(**p):
@@ -233,9 +307,24 @@ def tfp(pre, text):
     if text: d["max_length"] = P("int", 128, "Max tokens per text.")
     return d
 TF_NAMES = ("tf_nlp", "tf_cv")
+def _bag(base="tree", n_estimators=50, max_samples=0.8):
+    return BaggingClassifier({"tree": DecisionTreeClassifier(), "logreg": LogisticRegression(max_iter=2000), "knn": KNeighborsClassifier()}[base], n_estimators=int(n_estimators), max_samples=float(max_samples), n_jobs=-1, random_state=0)
+_N = lambda d: {"n_estimators": P("int", d, "Number of base learners.")}
+ENSEMBLES = {
+ "bagging": ("Ensemble: bagging", "Many copies of one learner on bootstrap samples.", _bag, {"base": P("choice", "tree", "Base learner.", ["tree", "logreg", "knn"]), **_N(50), "max_samples": P("float", 0.8, "Share of data per learner.")}, {"n_estimators": [25, 50]}),
+ "adaboost": ("Ensemble: AdaBoost", "Boosting that re-weights mistakes.", mk(AdaBoostClassifier, {"random_state": 0}), {**_N(100), "learning_rate": P("float", 0.5, "Shrinkage.")}, {"n_estimators": [50, 200]}),
+ "extra_trees": ("Ensemble: extra trees", "Randomised forest.", mk(ExtraTreesClassifier, {"random_state": 0, "n_jobs": -1}), _N(300), {"n_estimators": [100, 300]}),
+ "voting": ("Ensemble: soft voting", "Averages logistic regression, random forest and extra trees.", lambda: VotingClassifier(_bases(), voting="soft"), {}, {}),
+ "stacking": ("Ensemble: stacking", "Meta-model learns from cross-validated base predictions.", lambda cv=5: StackingClassifier(_bases(), LogisticRegression(max_iter=2000), cv=int(cv)), {"cv": P("int", 5, "Inner folds.")}, {}),
+ "blending": ("Ensemble: blending", "Meta-model learns from a held-out slice.", mk(Blend), {"holdout": P("float", 0.2, "Share held out for the meta-model.")}, {}),
+}
+MODELS.update(ENSEMBLES)
+for _a, _l in (("lstm", "LSTM"), ("bilstm", "BiLSTM"), ("cnn_bilstm", "CNN-BiLSTM")):
+    MODELS[_a] = (_l + " (PyTorch)", "Sequence model. Add the 'Word sequences' feature step.", mk(SeqNet, {"arch": _a}), {"embed": P("int", 128, "Embedding size."), "hidden": P("int", 128, "LSTM units."), "epochs": P("int", 8, "Passes over data."), "batch_size": P("int", 32, "Batch size."), "lr": P("float", 1e-3, "Learning rate."), "dropout": P("float", 0.3, "Dropout.")}, {"lr": [1e-3, 3e-3]})
 MODELS["tf_nlp"] = ("Transformer fine-tuning (NLP)", "Fine-tunes a Hugging Face model on your GPU (CPU fallback). Feature steps are not needed.", None, tfp(NLP_TF, True), {"lr": [2e-5, 5e-5], "batch_size": [16, 32]})
 MODELS["tf_cv"] = ("Vision transformer / CNN fine-tuning", "Fine-tunes a Hugging Face image model on your GPU (CPU fallback).", None, tfp(CV_TF, False), {"lr": [2e-5, 5e-5], "batch_size": [16, 32]})
 DOMAIN_MODELS = {"nlp": ["tf_nlp", "linear_svc", "logreg", "mnb", "sgd", "rf", "mlp"], "cv": ["tf_cv", "logreg", "svc", "rf", "knn", "gb", "mlp", "linear_svc"], "tabular": ["logreg", "svc", "rf", "knn", "gb", "mlp", "linear_svc"]}
+for _d, _m in DOMAIN_MODELS.items(): _m.extend(list(ENSEMBLES) + (["lstm", "bilstm", "cnn_bilstm"] if _d == "nlp" else []))
 DOMAINS = {"nlp": ("Natural Language Processing", NLP_PRE, {}, NLP_FEAT), "cv": ("Computer Vision", CV_PRE, AUGS, CV_FEAT), "tabular": ("Tabular / general ML", {}, {}, TAB_FEAT)}
 
 def catalog():

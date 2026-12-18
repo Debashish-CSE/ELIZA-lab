@@ -3,6 +3,7 @@ import {BarChart,Bar,XAxis,YAxis,Tooltip,Legend,LineChart,Line,CartesianGrid,Res
 import {Send,Upload,Copy,FileText} from 'lucide-react'
 import {useStore} from './store'
 import {api,post,BASE} from './api'
+import {FolderImport} from './Projects'
 
 export function Datasets(){
   const {domain,datasets,loadDatasets}=useStore();const [f,setF]=useState<File|null>(null),[role,setRole]=useState('train'),[c1,setC1]=useState(''),[c2,setC2]=useState(''),[ms,setMs]=useState('128'),[note,setNote]=useState(''),[meta,setMeta]=useState<any>(null),[err,setErr]=useState('')
@@ -11,7 +12,7 @@ export function Datasets(){
     const r=await fetch(`${BASE}/api/datasets`,{method:'POST',body:fd});const j=await r.json();if(!r.ok)return setErr(j.detail);setMeta(j.meta);setNote(j.deduplicated?'An identical dataset was already registered - reusing it (keeps experiments comparable).':'');loadDatasets()}
   const demo=async()=>{const j=await post('datasets/demo/'+domain);setMeta(j.meta);loadDatasets()}
   const L=datasets.filter(d=>d.domain===domain),mx=meta?Math.max(...(Object.values(meta.classes) as number[])):1
-  return <div className="p-4 grid grid-cols-2 gap-4 overflow-auto h-full">
+  return <div className="p-4 grid grid-cols-2 gap-4 content-start overflow-auto h-full">
     <div className="card"><b>Add dataset</b><p className="text-xs text-muted">{hint[domain]}</p>
       <input type="file" className="mt-2 text-sm" onChange={e=>setF(e.target.files?.[0]||null)}/>
       <div className="grid grid-cols-3 gap-2 mt-2"><select className="inp" value={role} onChange={e=>setRole(e.target.value)}><option>train</option><option>test</option><option>validation</option></select>
@@ -23,7 +24,7 @@ export function Datasets(){
     <div className="card"><b>Inspection</b>{!meta?<p className="text-muted text-sm">Upload or load demo data to see class balance, text length statistics and warnings.</p>:<>
       <pre className="text-xs bg-sunk p-2 rounded my-2 overflow-auto">{JSON.stringify({...meta,classes:undefined,warnings:undefined},null,1)}</pre>
       {Object.entries(meta.classes).map(([k,v]:any)=><div key={k} className="flex items-center gap-2 text-sm"><span className="w-24 truncate">{k}</span><div className="flex-1 bg-panel2 rounded h-3"><div className="bg-solid h-3 rounded" style={{width:v/mx*100+'%'}}/></div>{v}</div>)}
-      {meta.warnings.map((w:string)=><div key={w} className="text-warn text-sm mt-1">⚠ {w}</div>)}</>}</div></div>}
+      {meta.warnings.map((w:string)=><div key={w} className="text-warn text-sm mt-1">⚠ {w}</div>)}</>}</div><FolderImport onDone={loadDatasets}/></div>}
 
 const f3=(x:any)=>x==null?'—':Number(x).toFixed(3)
 const pm=(res:any,k:string)=>res[k]==null?'—':f3(res[k])+(res.std?` ± ${f3(res.std[k])}`:'')
@@ -106,6 +107,10 @@ function AssistantSettings(){
     <div className="flex items-center gap-3 mt-3"><button className="btn btn-p" onClick={save}>Save &amp; test</button><span className="text-xs">{msg}</span></div>
     {st&&st.provider==='builtin'&&<div className="text-xs mt-2 text-muted">Local model: <b>{st.state.state}</b> {st.state.msg}</div>}</div>}
 
+function Storage(){
+  const [d,setD]=useState(''),[m,setM]=useState('');useEffect(()=>{api('storage').then(x=>setD(x.dir))},[])
+  return <div className="card mt-4"><b>Where models and data are saved</b><p className="text-xs text-muted">Choose a folder on a drive with free space. Restart the app to apply. Existing files are not moved, and the Python engine itself stays where it was installed.</p>
+    <input className="inp my-2" aria-label="Storage folder" value={d} onChange={e=>setD(e.target.value)}/><button className="btn btn-p" onClick={()=>post('storage',{dir:d}).then(()=>setM('Saved. Restart the app.')).catch(e=>setM(e.message))}>Save folder</button> <span className="text-sm">{m}</span></div>}
 export function SettingsTab(){
   const [sys,setSys]=useState<any>(null);useEffect(()=>{api('system').then(setSys)},[])
   return <div className="p-4 max-w-2xl"><div className="card"><b>Compute environment</b>{!sys?<p>Loading…</p>:<div className="text-sm mt-2 space-y-1">
@@ -113,7 +118,7 @@ export function SettingsTab(){
     {sys.cuda?sys.devices.map((d:any,i:number)=><div key={i} className="text-ok">⚡ GPU {i}: {d.name} — {d.free_gb}/{d.total_gb} GB free</div>):<div className="text-warn">No CUDA GPU detected{sys.mps?' (Apple MPS available)':''}: transformer training will run on CPU.</div>}
     {sys.note&&<div className="text-danger">{sys.note}</div>}</div>}
     <button className="btn mt-3" onClick={()=>{localStorage.removeItem('tour');useStore.setState({tour:true})}}>Show welcome tour</button>
-</div><AssistantSettings/></div>}
+</div><Storage/><AssistantSettings/></div>}
 
 export function Assistant(){
   const {domain,runs,patchSpec,nodes}=useStore();const [m,setM]=useState(''),[msgs,setMsgs]=useState<{u:boolean;t:string}[]>([{u:false,t:'Describe an experiment, e.g. “lowercase, remove stopwords, TF-IDF, linear SVM with grid search”, or ask “explain results”.'}])
