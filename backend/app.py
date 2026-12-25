@@ -1,11 +1,11 @@
-import os, json, re, math, platform
+import os, json, re, math, platform, threading
 import numpy as np, pandas as pd
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
-from . import engine as E, assistant as A, notebook as NB, runner as RN, nbimport, workspace, rag, paper
+from . import engine as E, assistant as A, notebook as NB, runner as RN, nbimport, workspace, rag, paper, capsule, eda, plugins, advisor, deploy, resources, environment
 
 def _clean(o):
     if isinstance(o, float): return o if math.isfinite(o) else None
@@ -23,6 +23,9 @@ app.add_middleware(CORSMiddleware, allow_origins=ALLOWED, allow_methods=["*"], a
 async def origin_guard(request: Request, call_next):   # a local API must not be drivable from arbitrary websites
     o = request.headers.get("origin")
     if o and o not in ALLOWED: return JSONResponse({"detail": "origin not allowed"}, status_code=403)
+    h = (request.headers.get("host") or "").lower(); name = h[:h.index("]") + 1] if h.startswith("[") and "]" in h else h.split(":")[0]
+    # Host check stops DNS rebinding: a page on evil.com that resolves to 127.0.0.1 sends no Origin on same-origin GETs, but its Host is not ours
+    if name not in ("127.0.0.1", "localhost", "[::1]") and not (name == "testserver" and os.environ.get("ELIZA_TESTING") == "1"): return JSONResponse({"detail": "host not allowed"}, status_code=403)
     return await call_next(request)
 
 def vid(x):
@@ -33,6 +36,13 @@ app.include_router(nbimport.router)
 app.include_router(workspace.router)
 app.include_router(rag.router)
 app.include_router(paper.router)
+app.include_router(capsule.router)
+app.include_router(eda.router)
+app.include_router(plugins.router)
+app.include_router(advisor.router)
+app.include_router(deploy.router)
+app.include_router(resources.router)
+app.include_router(environment.router)
 
 @app.get("/api/health")
 def health(): return {"ok": True}
@@ -41,6 +51,16 @@ def health(): return {"ok": True}
 def system():
     from .transformers_ml import device_info
     return {"python": platform.python_version(), "os": platform.platform(), "cpus": os.cpu_count(), **device_info()}
+
+def _warm():
+    """Importing PyTorch takes seconds (about 30 s on a cold disk). Do it in the background shortly after start, so the Settings page and the first deep-learning run do not wait for it."""
+    try:
+        from .transformers_ml import device_info; device_info()
+    except Exception: pass
+
+@app.on_event("startup")
+def _warm_later():
+    t = threading.Timer(5.0, _warm); t.daemon = True; t.start()
 
 @app.get("/api/catalog")
 def catalog(): return E.catalog()
@@ -71,7 +91,7 @@ def run(spec: dict):
     return {"run_id": RN.start(spec)}
 
 @app.get("/api/runs")
-def runs(): return [{k: v for k, v in r.items() if k != "log"} for r in RN.all_runs()]
+def runs(limit: int = 300): return [{k: v for k, v in r.items() if k != "log"} for r in RN.all_runs(max(1, min(limit, 5000)))]
 
 @app.get("/api/runs/{rid}")
 def run_status(rid: str):
@@ -83,6 +103,14 @@ def run_status(rid: str):
 def cancel(rid: str):
     if vid(rid) in RN.RUNS: RN.RUNS[rid]["cancel"] = True
     return {"ok": True}
+
+@app.post("/api/runs/{rid}/rerun")
+def rerun(rid: str, body: dict | None = None):
+    R = RN.get_run(vid(rid))
+    if not R: raise HTTPException(404, "unknown run")
+    spec = json.loads(json.dumps(R["spec"])); spec.pop("resume", None)
+    if (body or {}).get("resume") and R.get("resumable"): spec["resume"] = rid          # continue from the last finished epoch
+    return {"run_id": RN.start(spec)}
 
 @app.post("/api/runs/{rid}/note")
 def note(rid: str, body: dict):
@@ -184,6 +212,9 @@ class Chat(BaseModel):
     message: str
     context: dict = {}
 
+@app.get("/api/chat/suggestions")
+def chat_suggestions(domain: str = "nlp", runs: int = 0, datasets: int = 0): return A.suggestions(domain, runs, datasets)
+
 @app.post("/api/chat")
 def chat(c: Chat): return A.chat(c.message, c.context)
 
@@ -196,6 +227,15 @@ def assistant_set(body: dict):
     c = A.set_cfg(body)
     if c["provider"] == "builtin": A.start_builtin(c["model"])
     return assistant_get()
+
+@app.post("/api/assistant/models")
+def assistant_models(body: dict):
+    cfg = A.get_cfg(); base = str(body.get("base_url") or cfg["base_url"]).strip(); prov = body.get("provider") or cfg["provider"]
+    if prov not in ("openai", "ollama") or not base.startswith(("http://", "https://")): raise HTTPException(400, "Choose an API or Ollama provider first")
+    same = base.rstrip("/") == str(cfg["base_url"]).rstrip("/")
+    key = body.get("api_key") or (cfg["api_key"] if same else "")          # a saved key is only ever sent to the address it was saved for
+    try: return A.list_models(prov, base, key)
+    except RuntimeError as e: raise HTTPException(400, str(e))
 
 @app.post("/api/assistant/test")
 def assistant_test():

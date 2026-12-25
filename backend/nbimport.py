@@ -3,7 +3,7 @@
 import ast, json, re, time, uuid
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import FileResponse
-from . import engine as E
+from . import engine as E, paper as PP
 
 DIR = E.ROOT / "notebooks"; DIR.mkdir(parents=True, exist_ok=True)
 router = APIRouter(prefix="/api/notebooks")
@@ -108,3 +108,21 @@ def original(i: str): return FileResponse(_path(i, "ipynb"), filename=one(i)["na
 @router.delete("/{i}")
 def remove(i: str):
     _path(i).unlink(); (DIR / f"{i}.ipynb").unlink(missing_ok=True); return {"ok": True}
+
+# ---- Reproduce a notebook: build a workflow from its code, compare a run with its recorded metrics ----
+def _text(R): return "\n".join(c["source"] for c in R["cells"] if c["source"].strip())
+
+@router.post("/{i}/plan")
+def plan(i: str, body: dict): return PP.make_plan(_text(one(i)), body.get("domain", "nlp"))
+
+@router.post("/{i}/claims")
+def claims(i: str):
+    out = []
+    for m in one(i)["metrics"]:
+        if m["name"].startswith("train"): continue          # training-set scores are not what a reproduction should match
+        q = f"recorded in cell {m['cell']}: {m['name']} = {m['value']}{'%' if m['percent'] else ''}"; c = PP._claim(m["name"], m["value"], m["percent"], q, q)
+        if c: out.append(c)
+    seen = set(); return {"source": "recorded outputs", "claims": [c for c in out if (c["key"], c["value"]) not in seen and not seen.add((c["key"], c["value"]))][:30]}
+
+@router.post("/{i}/scorecard")
+def scorecard(i: str, body: dict): _path(i); return PP.score(body.get("run_id"), body.get("claims", []))

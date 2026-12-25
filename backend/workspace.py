@@ -97,3 +97,31 @@ def recommend(ds: str, model: str = ""):
     hpo = "none" if tf or small < 5 else "grid"
     if hpo == "grid": why.append("Small grid search, tuned inside the training data only.")
     return {"spec": {"preprocess": pre, "features": feats, "model": {"name": model, "params": params}, "protocol": protocol, "hpo": {"method": hpo}}, "why": why}
+
+# ---- Dataset export / import (.npz, plain arrays, no pickle) ----
+import zipfile
+import numpy as np
+from fastapi import UploadFile, File
+from fastapi.responses import FileResponse
+
+@router.get("/datasets/{i}/export")
+def export_ds(i: str):
+    if i not in E._idx_read(): raise HTTPException(404, "unknown dataset")
+    E.load_ds(i)                                              # converts an old pickle file first, if needed
+    p = E._npz(i)
+    if not p.exists(): raise HTTPException(400, "This dataset cannot be stored in the safe format, so it cannot be exported")
+    return FileResponse(p, filename=f"{E.load_ds(i)['name']}.eliza-dataset.npz".replace("/", "_"), media_type="application/octet-stream")
+
+@router.post("/datasets/import")
+async def import_ds(file: UploadFile = File(...)):
+    raw = await file.read()
+    if len(raw) > LIMIT: raise HTTPException(413, "Larger than 500 MB")
+    try:
+        if sum(x.file_size for x in zipfile.ZipFile(io.BytesIO(raw)).infolist()) > 2_000_000_000: raise ValueError("expands to more than 2 GB")
+        with np.load(io.BytesIO(raw), allow_pickle=False) as z: d = E.unpack_ds(z)
+        assert d["domain"] in E.DOMAINS and d["role"] in ("train", "test") and int(d["meta"]["n"]) == len(d["y"]) == len(d["X"]) and str(d["name"])
+        if E.dhash(d["X"], d["y"]) != d.get("hash"): raise ValueError("the content does not match its fingerprint (damaged or edited)")
+    except Exception as e: raise HTTPException(400, f"Not a valid ELIZA Lab dataset file: {e}")
+    for k, v in E._idx_read().items():
+        if v.get("hash") == d["hash"] and v["domain"] == d["domain"] and v["role"] == d["role"] and E.has_ds(k): return {"id": k, "name": v["name"], "deduplicated": True}
+    d.pop("id", None); return {"id": E.save_ds(d), "name": d["name"], "deduplicated": False}

@@ -1,0 +1,25 @@
+name: Browser tests (manual)
+# Runs the end-to-end user journey and the accessibility audit in a real browser. Trigger it from the Actions tab; it does not run on releases.
+on: workflow_dispatch
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: pip install fastapi uvicorn httpx python-multipart numpy pandas scipy scikit-learn pillow scikit-image nltk cloudpickle vaderSentiment afinn pypdf keyring psutil matplotlib playwright axe-playwright-python
+      - run: python -m playwright install --with-deps chromium
+      - run: cd frontend && npm ci
+      - name: Start the app and run the browser tests
+        run: |
+          python run.py &
+          (cd frontend && npm run dev -- --port 5173 &)
+          sleep 20
+          python tests/e2e_journey.py
+          python tests/a11y_audit.py
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: e2e-failure, path: e2e_failure.png, if-no-files-found: ignore }

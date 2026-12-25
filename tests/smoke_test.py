@@ -1,5 +1,5 @@
 """End-to-end backend smoke test: python tests/smoke_test.py   (needs no GPU / PyTorch; transformer path uses a stub)."""
-import os,sys,time,json,io,tempfile; os.environ['AIRS_DATA']=tempfile.mkdtemp(); sys.path.insert(0,os.path.join(os.path.dirname(__file__),'..'))
+import os,sys,time,json,io,tempfile; os.environ['AIRS_DATA']=tempfile.mkdtemp(); os.environ['ELIZA_TESTING']='1'; sys.path.insert(0,os.path.join(os.path.dirname(__file__),'..'))
 import numpy as np
 from fastapi.testclient import TestClient
 from backend.app import app

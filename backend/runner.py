@@ -1,5 +1,5 @@
 """Job runner: single-worker queue (GPU/CPU safe), feature cache, persistence, comparison & exports."""
-import json, platform, queue, sys, threading, time, uuid
+import json, os, platform, queue, re, shutil, sys, threading, time, uuid
 import cloudpickle, numpy as np, pandas as pd
 from . import engine as E, core, stats
 
@@ -35,21 +35,51 @@ def env_info():
     if tf: d["transformers"] = tf.__version__
     return d
 
-def _save(R): (E.RUN_DIR / f"{R['id']}.json").write_text(json.dumps({k: v for k, v in R.items() if not k.startswith("_")}, default=_j))
+def _save(R):
+    """Atomic write: a crash or power cut mid-save can no longer leave a half-written run file."""
+    p = E.RUN_DIR / f"{R['id']}.json"; t = p.with_suffix(".tmp")
+    t.write_text(json.dumps({k: v for k, v in R.items() if not k.startswith("_")}, default=_j)); os.replace(t, p)
+
+_MEM = {}
+def _read(p):
+    """Parse a run file once per change (keyed by modification time); unreadable files are skipped instead of breaking the whole list."""
+    try:
+        st = p.stat(); k = (st.st_mtime_ns, st.st_size)
+        if _MEM.get(p, (None,))[0] != k: _MEM[p] = (k, json.loads(p.read_text()))
+        return _MEM[p][1]
+    except Exception: return None
+
+def recover():
+    """Runs still marked queued/running belong to a previous session that ended unexpectedly."""
+    for p in E.RUN_DIR.glob("*.json"):
+        R = _read(p) if "_" not in p.stem else None
+        if R and R.get("status") in ("queued", "running"):
+            R["resumable"] = (E.ROOT / "checkpoints" / R["id"]).exists(); R.update(status="interrupted", error="The app closed before this run finished. Use Re-run to start it again."); R.setdefault("log", []).append("INTERRUPTED: app closed"); _save(R)
+recover()
 
 def get_run(rid):
     if rid in RUNS: return RUNS[rid]
-    p = E.RUN_DIR / f"{rid}.json"
-    return json.loads(p.read_text()) if p.exists() else None
+    return _read(E.RUN_DIR / f"{rid}.json")
 
-def all_runs():
-    out = {p.stem: json.loads(p.read_text()) for p in E.RUN_DIR.glob("*.json") if "_" not in p.stem}; out.update(RUNS)
+def all_runs(limit=None):
+    """Newest-first by file time; with a limit, only that many files are opened (the list screen never needs thousands)."""
+    files = sorted((e for e in os.scandir(E.RUN_DIR) if e.name.endswith(".json") and "_" not in e.name), key=lambda e: e.stat().st_mtime_ns, reverse=True)
+    out = {e.name[:-5]: R for e in (files[:limit] if limit else files) if (R := _read(E.RUN_DIR / e.name))}; out.update(RUNS)
     return sorted(out.values(), key=lambda r: r.get("created", 0))
+
+def _sample(stop, peak):
+    """Peak memory of this process during a run (sampled twice a second)."""
+    try: import psutil; p = psutil.Process()
+    except Exception: return
+    peak["v"] = p.memory_info().rss
+    while not stop.wait(0.5): peak["v"] = max(peak["v"], p.memory_info().rss)
+    peak["v"] = max(peak["v"], p.memory_info().rss)       # final reading, so even very short runs have a value
 
 def _run(rid):
     R = RUNS[rid]; spec = R["spec"]
     if R.get("cancel"): R["status"] = "cancelled"; _save(R); return
-    R["status"] = "running"; t0 = time.time()
+    R["status"] = "running"; t0 = time.time(); _save(R); _stop, _peak = threading.Event(), {"v": 0}; _th = threading.Thread(target=_sample, args=(_stop, _peak), daemon=True); _th.start()
+    ck_dir = E.ROOT / "checkpoints" / (spec["resume"] if re.fullmatch(r"[0-9a-f]{8}", str(spec.get("resume", ""))) else rid); E._CK.dir = ck_dir; E._CK.n = 0     # a run resumed from an earlier one continues in its checkpoint folder
     def log(*a): R["log"].append(f"[{time.strftime('%H:%M:%S')}] " + " ".join(map(str, a)))
     try:
         memo = {}
@@ -72,7 +102,13 @@ def _run(rid):
         R["status"], R["progress"] = "done", 100; log("Done")
     except Exception as e:
         R["status"] = "cancelled" if "Cancelled" in str(e) else "error"; R["error"] = f"{type(e).__name__}: {e}"; log("ERROR " + R["error"])
-    R["duration_s"] = round(time.time() - t0, 1); R["env"] = env_info(); t = sys.modules.get("torch")
+    E._CK.dir = None
+    if R["status"] == "done":
+        shutil.rmtree(ck_dir, ignore_errors=True)          # finished: checkpoints are no longer needed, free the disk
+        old = get_run(ck_dir.name) if ck_dir.name != rid else None
+        if old: old["resumable"] = False; _save(old)
+    else: R["resumable"] = ck_dir.exists() and any(ck_dir.glob("*.pt"))
+    _stop.set(); _th.join(2); R["duration_s"] = round(time.time() - t0, 1); R["env"] = env_info(); R["peak_mem_mb"] = round(_peak["v"] / 2 ** 20) if _peak["v"] else None; t = sys.modules.get("torch")
     if t and t.cuda.is_available(): R["gpu_peak_mb"] = round(t.cuda.max_memory_allocated() / 2 ** 20); t.cuda.reset_peak_memory_stats()
     _save(R)
 
@@ -80,12 +116,12 @@ def _worker():
     while True:
         rid = JOBS.get()
         try: _run(rid)
-        except Exception as e: RUNS[rid].update(status="error", error=str(e))
+        except Exception as e: RUNS[rid].update(status="error", error=str(e)); _save(RUNS[rid])
 threading.Thread(target=_worker, daemon=True).start()
 
 def start(spec):
     rid = uuid.uuid4().hex[:8]
-    RUNS[rid] = {"id": rid, "status": "queued", "progress": 0, "log": [], "history": [], "spec": spec, "created": time.time()}; JOBS.put(rid); return rid
+    RUNS[rid] = {"id": rid, "status": "queued", "progress": 0, "log": [], "history": [], "spec": spec, "created": time.time()}; _save(RUNS[rid]); JOBS.put(rid); return rid
 
 def set_note(rid, text):
     R = get_run(rid); R["note"] = text; _save(R)

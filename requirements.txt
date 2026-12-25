@@ -16,3 +16,5 @@ vaderSentiment
 afinn
 stanza
 pypdf
+keyring
+psutil

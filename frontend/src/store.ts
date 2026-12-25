@@ -36,16 +36,19 @@ export function compile(domain:string,nodes:Node[],edges:Edge[],strict=true){
     features:all.filter(n=>n.data.kind==='feat').map(n=>({name:n.data.name,params:n.data.params})),
     model:{name:m.name,params:m.params},hpo:{method:m.hpo.method,cv:+m.hpo.cv,n_iter:+m.hpo.n_iter,grid}}
 }
-type S={projects:any[];project:string;run:any;setProject:(p:string)=>void;loadProjects:()=>Promise<void>;applySpec:(p:any)=>void
+type S={runLimit:number;moreRuns:()=>Promise<void>
+  refreshCatalog:()=>Promise<void>
+  projects:any[];project:string;run:any;setProject:(p:string)=>void;loadProjects:()=>Promise<void>;applySpec:(p:any)=>void
   cat:Cat|null;domain:string;nodes:Node[];edges:Edge[];sel:string|null;tab:string;datasets:any[];runs:any[];chatOpen:boolean;tour:boolean;runTick:number;runDone:number;theme:string;analysis:string;toggleTheme:()=>void
   init:()=>Promise<void>;setDomain:(d:string)=>void;add:(kind:'pre'|'feat',name:string)=>void;remove:(id:string)=>void;patchNode:(id:string,d:any)=>void
   onNodes:(c:NodeChange[])=>void;onEdges:(c:EdgeChange[])=>void;onConnect:(c:Connection)=>void;loadSpec:(s:any)=>void;patchSpec:(p:any)=>void
   loadDatasets:()=>Promise<void>;loadRuns:()=>Promise<void>}
 export const useStore=create<S>((set,get)=>({
-  cat:null,projects:[],project:localStorage.getItem('project')||'',run:null,domain:'nlp',
+  cat:null,runLimit:300,projects:[],project:localStorage.getItem('project')||'',run:null,domain:'nlp',
   setProject:p=>{localStorage.setItem('project',p);set({project:p})},loadProjects:async()=>set({projects:await api('projects')}),
   applySpec:p=>{const s=get(),cur=compile(s.domain,s.nodes,s.edges,false);set({sel:'model',...build(s.cat!,s.domain,{...cur,...p})})},
   nodes:[],edges:[],sel:null,tab:'workflow',datasets:[],runs:[],chatOpen:false,runTick:0,runDone:0,analysis:'none',theme:document.documentElement.classList.contains('dark')?'dark':'light',toggleTheme:()=>set(s=>{const t=s.theme==='dark'?'light':'dark';localStorage.theme=t;document.documentElement.classList.toggle('dark',t==='dark');return{theme:t}}),tour:!localStorage.getItem('tour'),
+  refreshCatalog:async()=>set({cat:await api('catalog')}),
   init:async()=>{const cat=await api('catalog');set({cat,...build(cat,'nlp')});await get().loadDatasets();await get().loadRuns();await get().loadProjects()},
   setDomain:d=>set(s=>({domain:d,sel:null,...build(s.cat!,d)})),
   add:(kind,name)=>{const s=get(),sp=compile(s.domain,s.nodes,s.edges,false);(kind==='pre'?sp.preprocess:sp.features).push({name,params:{}});set({...build(s.cat!,s.domain,sp),sel:null})},
@@ -60,5 +63,6 @@ export const useStore=create<S>((set,get)=>({
     if(p.model_params)sp.model={...sp.model,params:{...sp.model.params,...p.model_params}}
     set({...build(s.cat!,s.domain,sp),...(p.analysis?{analysis:p.analysis}:{}),...(p.run?{tab:'workflow',runTick:s.runTick+1}:{})})},
   loadDatasets:async()=>set({datasets:await api('datasets')}),
-  loadRuns:async()=>set({runs:await api('runs')}),
+  loadRuns:async()=>set({runs:await api('runs?limit='+get().runLimit)}),
+  moreRuns:async()=>{set({runLimit:get().runLimit+300});await get().loadRuns()},
 }))

@@ -1,10 +1,21 @@
 import {useEffect,useState} from 'react'
-import {api,BASE} from './api'
+import {api,post,BASE} from './api'
+import {PlanView,Scorecard} from './Paper'
+import {useStore} from './store'
 
 const Table=({head,rows}:{head:string[];rows:any[][]})=>rows.length?<div className="overflow-auto max-h-72"><table className="w-full text-sm"><thead className="text-muted text-left"><tr>{head.map(h=><th key={h} className="pr-3">{h}</th>)}</tr></thead>
   <tbody>{rows.map((r,i)=><tr key={i} className="border-t border-line align-top">{r.map((v,j)=><td key={j} className="pr-3 break-all">{v}</td>)}</tr>)}</tbody></table></div>:<p className="text-muted text-sm">None found.</p>
 const Section=({title,note,children}:any)=><div className="card"><b>{title}</b> <span className="text-xs text-muted">{note}</span>{children}</div>
 const last=(list:any[])=>Object.fromEntries((list||[]).map(x=>[x.name,JSON.stringify(x.value)+(x.percent?'%':'')]))
+
+function Reproduce({nb}:{nb:any}){
+  const s=useStore();const [dom,setDom]=useState(s.domain),[plan,setPlan]=useState<any>(null),[msg,setMsg]=useState('')
+  useEffect(()=>{setPlan(null);setMsg('')},[nb.id])
+  return <div className="card space-y-2"><div><b>Reproduce in ELIZA Lab</b> <span className="text-xs text-muted">build a workflow from this notebook's code, run it on your data, then compare with the notebook's recorded metrics. If an assistant model is set, the notebook code is sent to its provider.</span></div>
+    <div className="flex gap-2"><select className="inp !w-64" aria-label="Domain for the new workflow" value={dom} onChange={e=>setDom(e.target.value)}>{Object.entries(s.cat!).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}</select>
+      <button className="btn btn-p" onClick={async()=>{setMsg('');try{setPlan(await post(`notebooks/${nb.id}/plan`,{domain:dom}))}catch(e:any){setMsg(e.message)}}}>Build workflow from code</button></div>
+    {plan&&<PlanView plan={plan} onBuild={()=>{s.loadSpec(plan.spec);useStore.setState({tab:'workflow'})}} label="Open this flow, then add my dataset" origin="notebook"/>}
+    <Scorecard base={`notebooks/${nb.id}`} origin="notebook"/><div role="alert" className="text-danger text-sm">{msg}</div></div>}
 
 export default function Notebooks(){
   const [list,setList]=useState<any[]>([]),[q,setQ]=useState(''),[cur,setCur]=useState<any>(null),[other,setOther]=useState<any>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false)
@@ -31,6 +42,7 @@ export default function Notebooks(){
       {cur.warnings.map((w:string)=><div key={w} className="text-warn text-sm">{w}</div>)}
       {other&&<><Section title="Parameter differences" note={`${cur.name} vs ${other.name}`}><Table head={['Parameter','This','Other']} rows={diff('params')}/></Section>
         <Section title="Metric comparison" note="last recorded value of each"><Table head={['Metric','This','Other']} rows={diff('metrics')}/></Section></>}
+      <Reproduce nb={cur}/>
       <Section title="Metrics" note="recorded in saved outputs"><Table head={['Metric','Value','Cell']} rows={cur.metrics.map((m:any)=>[m.name,m.value+(m.percent?'%':''),m.cell])}/></Section>
       <Section title="Errors" note="recorded"><Table head={['Error','Message','Cell']} rows={cur.errors.map((e:any)=>[e.name,e.message,e.cell])}/></Section>
       <Section title="Parameters" note="inferred from code"><Table head={['Name','Value','Cell']} rows={cur.params.map((p:any)=>[p.name,JSON.stringify(p.value),p.cell])}/></Section>

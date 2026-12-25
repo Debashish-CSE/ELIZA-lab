@@ -10,12 +10,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - run: pip install fastapi httpx python-multipart numpy pandas scipy scikit-learn pillow scikit-image nltk cloudpickle vaderSentiment afinn pypdf
+      - run: pip install fastapi uvicorn httpx python-multipart numpy pandas scipy scikit-learn pillow scikit-image nltk cloudpickle vaderSentiment afinn pypdf keyring psutil matplotlib
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu      # LSTM models and checkpoint resume are tested; without it those tests skip
       - run: python tests/smoke_test.py
       - run: python tests/notebook_import_test.py
       - run: python tests/models_test.py
       - run: python tests/rag_test.py
       - run: python tests/paper_test.py
+      - run: python tests/recovery_test.py
+      - run: python tests/security_test.py
+      - run: python tests/scorecard_test.py
+      - run: python tests/capsule_test.py
+      - run: python tests/eda_test.py
+      - run: python tests/plugins_test.py
+      - run: python tests/advisor_test.py
+      - run: python tests/dataformat_test.py
+      - run: python tests/datasetio_test.py
+      - run: python tests/deploy_test.py
+      - run: python tests/notebook_export_test.py
+      - run: python tests/scale_test.py
+      - run: python tests/origin_test.py
+      - run: python tests/notebook_repro_test.py
+      - run: python tests/resources_test.py
+      - run: python tests/environment_test.py
+      - run: python tests/system_test.py
+      - run: python tests/assistant_test.py
+      - run: python tests/assistant_http_test.py
+      - run: python tests/resume_test.py
   msi:
     needs: test
     runs-on: windows-latest

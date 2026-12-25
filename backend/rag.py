@@ -52,7 +52,9 @@ def search(cfg, questions):
 def _guard(fn):
     try: return fn()
     except HTTPException: raise
-    except Exception as e: raise HTTPException(400, f"{type(e).__name__}: {e}. Check the endpoint and key in Settings > Assistant.")
+    except Exception as e:
+        if "HTTP Error 404" in str(e) or "HTTP Error 405" in str(e): raise HTTPException(400, "This provider has no embeddings endpoint (Groq has none, for example). Use TF-IDF, or a provider that offers embeddings such as Google Gemini (gemini-embedding-001) or Unsloth Studio, then press Refresh model list in Settings > Assistant to see its embedding models.")
+        raise HTTPException(400, f"{type(e).__name__}: {e}. Check the endpoint and key in Settings > Assistant.")
 
 @router.post("/ask")
 def ask(body: dict):

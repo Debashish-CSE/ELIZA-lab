@@ -219,7 +219,8 @@ class ApiEmbed:
     def names(s): return []
     def transform(s, X):
         import urllib.request
-        c = json.loads((ROOT / "assistant.json").read_text()); out = []
+        from . import assistant as A
+        c = A.get_cfg(); out = []
         for i in range(0, len(X), 64):
             q = urllib.request.Request(c["base_url"].rstrip("/") + "/embeddings", json.dumps({"model": s.model, "input": [t or " " for t in X[i:i + 64]]}).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + c["api_key"]})
             with urllib.request.urlopen(q, timeout=120) as r: out += [d["embedding"] for d in json.load(r)["data"]]
@@ -240,6 +241,15 @@ class TokenIds:
     def names(s): return []
 NLP_FEAT["token_ids"] = ("Word sequences (for LSTM)", "Required by the LSTM, BiLSTM and CNN-BiLSTM models. Use it alone.", lambda max_length=128, vocab=20000: TokenIds(max_length, vocab), {"max_length": P("int", 128, "Words kept per text."), "vocab": P("int", 20000, "Vocabulary size.")})
 
+_CK = threading.local()      # set by the runner: where this run keeps its checkpoints
+def _ckpt_path():
+    d = getattr(_CK, "dir", None)
+    if d is None: return None
+    _CK.n = getattr(_CK, "n", 0) + 1; return Path(d) / f"fit{_CK.n}.pt"
+def _ckpt_save(p, state):
+    import torch
+    p.parent.mkdir(parents=True, exist_ok=True); t = p.with_suffix(".tmp"); torch.save(state, t); os.replace(t, p)
+
 class SeqNet(ClassifierMixin, BaseEstimator):
     def __init__(self, arch="bilstm", embed=128, hidden=128, epochs=8, batch_size=32, lr=1e-3, dropout=0.3, random_state=0):
         self.arch, self.embed, self.hidden, self.epochs, self.batch_size, self.lr, self.dropout, self.random_state = arch, embed, hidden, epochs, batch_size, lr, dropout, random_state
@@ -257,22 +267,43 @@ class SeqNet(ClassifierMixin, BaseEstimator):
                 if m.c is not None: h = torch.relu(m.c(h.transpose(1, 2))).transpose(1, 2)
                 return m.o(m.d(m.r(h)[0].masked_fill((x == 0).unsqueeze(-1), -1e4).amax(1)))
         s.net_ = Net().to(dev); opt = torch.optim.Adam(s.net_.parameters(), lr=s.lr); T, Y = torch.tensor(X), torch.tensor(yi)
-        for _ in range(s.epochs):
+        ck = _ckpt_path(); sig = hashlib.sha1(json.dumps([s.arch, s.embed, s.hidden, s.epochs, s.batch_size, s.lr, s.dropout, s.random_state, len(X), int(X.sum()) % 10 ** 9]).encode()).hexdigest(); start = 0
+        if ck and ck.exists():
+            try:
+                st = torch.load(ck, map_location="cpu", weights_only=True)          # tensors and plain values only: a checkpoint cannot run code
+                if st["sig"] == sig: s.net_.load_state_dict(st["net"]); opt.load_state_dict(st["opt"]); torch.set_rng_state(st["rng"]); start = st["epoch"]
+            except Exception: start = 0
+        for ep in range(start, s.epochs):
             for b in torch.randperm(len(T)).split(s.batch_size):
                 opt.zero_grad(); nn.functional.cross_entropy(s.net_(T[b].to(dev)), Y[b].to(dev)).backward(); opt.step()
+            if ck: _ckpt_save(ck, {"sig": sig, "epoch": ep + 1, "net": {k: v.cpu() for k, v in s.net_.state_dict().items()}, "opt": opt.state_dict(), "rng": torch.get_rng_state()})
+            s._after_epoch(ep)
         s.net_.cpu().eval(); return s
+    def _after_epoch(s, ep): pass
     def predict_proba(s, X):
         import torch
         with torch.no_grad(): return np.concatenate([torch.softmax(s.net_(b), 1).numpy() for b in torch.tensor(np.asarray(X, np.int64)).split(256)])
     def predict(s, X): return s.classes_[s.predict_proba(X).argmax(1)]
 
-def _bases(): return [("lr", LogisticRegression(max_iter=2000)), ("rf", RandomForestClassifier(random_state=0, n_jobs=-1)), ("et", ExtraTreesClassifier(random_state=0, n_jobs=-1))]
+def _bases(sparse=False, nonneg=False):
+    """Base learners chosen from the data: sparse text-like features get fast linear / naive Bayes models (forests are slow and weak there)."""
+    if sparse:
+        from sklearn.calibration import CalibratedClassifierCV; from sklearn.naive_bayes import MultinomialNB; from sklearn.svm import LinearSVC
+        return [("lr", LogisticRegression(max_iter=2000)), *([("nb", MultinomialNB())] if nonneg else []), ("svm", CalibratedClassifierCV(LinearSVC(), cv=3))]
+    return [("lr", LogisticRegression(max_iter=2000)), ("rf", RandomForestClassifier(100, random_state=0, n_jobs=-1)), ("et", ExtraTreesClassifier(100, random_state=0, n_jobs=-1))]
+def _pick(X):
+    import scipy.sparse as _sp
+    return _bases(_sp.issparse(X), bool(X.min() >= 0))
+class AutoVoting(VotingClassifier):
+    def fit(self, X, y, **kw): self.estimators = _pick(X); return super().fit(X, y, **kw)
+class AutoStacking(StackingClassifier):
+    def fit(self, X, y, **kw): self.estimators = _pick(X); return super().fit(X, y, **kw)
 class Blend(ClassifierMixin, BaseEstimator):
     """Base models fit on one part of the training data, a logistic meta-model on their probabilities for the held-out part."""
     def __init__(self, holdout=0.2, random_state=0): self.holdout, self.random_state = holdout, random_state
     def fit(s, X, y):
         a, b, c, d = train_test_split(X, y, test_size=s.holdout, stratify=y, random_state=s.random_state)
-        s.m_ = [m.fit(a, c) for _, m in _bases()]; s.meta_ = LogisticRegression(max_iter=2000).fit(s._z(b), d); s.classes_ = s.meta_.classes_; return s
+        s.m_ = [m.fit(a, c) for _, m in _pick(a)]; s.meta_ = LogisticRegression(max_iter=2000).fit(s._z(b), d); s.classes_ = s.meta_.classes_; return s
     def _z(s, X): return np.hstack([m.predict_proba(X) for m in s.m_])
     def predict_proba(s, X): return s.meta_.predict_proba(s._z(X))
     def predict(s, X): return s.meta_.predict(s._z(X))
@@ -314,8 +345,8 @@ ENSEMBLES = {
  "bagging": ("Ensemble: bagging", "Many copies of one learner on bootstrap samples.", _bag, {"base": P("choice", "tree", "Base learner.", ["tree", "logreg", "knn"]), **_N(50), "max_samples": P("float", 0.8, "Share of data per learner.")}, {"n_estimators": [25, 50]}),
  "adaboost": ("Ensemble: AdaBoost", "Boosting that re-weights mistakes.", mk(AdaBoostClassifier, {"random_state": 0}), {**_N(100), "learning_rate": P("float", 0.5, "Shrinkage.")}, {"n_estimators": [50, 200]}),
  "extra_trees": ("Ensemble: extra trees", "Randomised forest.", mk(ExtraTreesClassifier, {"random_state": 0, "n_jobs": -1}), _N(300), {"n_estimators": [100, 300]}),
- "voting": ("Ensemble: soft voting", "Averages logistic regression, random forest and extra trees.", lambda: VotingClassifier(_bases(), voting="soft"), {}, {}),
- "stacking": ("Ensemble: stacking", "Meta-model learns from cross-validated base predictions.", lambda cv=5: StackingClassifier(_bases(), LogisticRegression(max_iter=2000), cv=int(cv)), {"cv": P("int", 5, "Inner folds.")}, {}),
+ "voting": ("Ensemble: soft voting", "Averages several base models; chosen from the data (fast linear models for text, forests for dense data).", lambda: AutoVoting([("lr", LogisticRegression())], voting="soft"), {}, {}),
+ "stacking": ("Ensemble: stacking", "Meta-model learns from cross-validated base predictions.", lambda cv=5: AutoStacking([("lr", LogisticRegression())], LogisticRegression(max_iter=2000), cv=int(cv)), {"cv": P("int", 5, "Inner folds.")}, {}),
  "blending": ("Ensemble: blending", "Meta-model learns from a held-out slice.", mk(Blend), {"holdout": P("float", 0.2, "Share held out for the meta-model.")}, {}),
 }
 MODELS.update(ENSEMBLES)
@@ -357,8 +388,8 @@ def fill(step, reg):
 
 def save_model(rid, spec, kind, payload, classes, result, extra=None):
     d = ROOT / "models" / rid; d.mkdir(parents=True, exist_ok=True)
-    if payload is not None: (d / "model.pkl").write_bytes(cloudpickle.dumps(payload))
-    meta = {"id": rid, "kind": kind, "domain": spec["domain"], "name": spec["model"]["name"], "spec": spec, "classes": classes, "f1": result["f1"], "created": time.time(), **(extra or {})}
+    if payload is not None: blob = cloudpickle.dumps(payload); (d / "model.pkl").write_bytes(blob)
+    meta = {"sha256": hashlib.sha256(blob).hexdigest() if payload is not None else None, "id": rid, "kind": kind, "domain": spec["domain"], "name": spec["model"]["name"], "spec": spec, "classes": classes, "f1": result["f1"], "created": time.time(), **(extra or {})}
     (d / "meta.json").write_text(json.dumps(meta, default=str))
 
 def list_models():
@@ -381,7 +412,9 @@ def predict_items(mid, X):
         from .transformers_ml import predict_transformer
         labels, conf = predict_transformer(ROOT / "models" / mid, meta["domain"], X, meta["classes"], int(meta.get("params", {}).get("max_length", 128)))
         return [{"label": l, "confidence": round(float(c), 4)} for l, c in zip(labels, conf)]
-    obj = cloudpickle.loads((ROOT / "models" / mid / "model.pkl").read_bytes())
+    raw = (ROOT / "models" / mid / "model.pkl").read_bytes()
+    if meta.get("sha256") and hashlib.sha256(raw).hexdigest() != meta["sha256"]: raise ValueError("This model file changed after it was saved, so it was not loaded.")
+    obj = cloudpickle.loads(raw)
     parts = [t.transform(X) for t in obj["features"]]
     F = sparse.hstack(parts).tocsr() if any(sparse.issparse(p) for p in parts) else np.hstack(parts)
     est = obj["est"]; pred = est.predict(F); conf = [None] * len(pred)
@@ -407,15 +440,44 @@ def dhash(X, y):
     else:
         for x in X: h.update(x.encode() if isinstance(x, str) else np.ascontiguousarray(x).tobytes())
     h.update("\x1f".join(map(str, y)).encode()); return h.hexdigest()
+# Datasets are stored as .npz holding plain arrays and JSON (read with allow_pickle=False), so a dataset file can never run code.
+def _ps(a): b = [str(s).encode() for s in a]; return np.frombuffer(b"".join(b), np.uint8), np.cumsum([0] + [len(x) for x in b]).astype(np.int64)
+def _us(buf, off): raw = buf.tobytes(); return [raw[off[i]:off[i + 1]].decode() for i in range(len(off) - 1)]
+def _jd(o): return o.tolist() if hasattr(o, "tolist") else str(o)
+def pack_ds(d):
+    head = {k: v for k, v in d.items() if k not in ("X", "y")}; a = {}; a["y"], a["yo"] = _ps(d["y"])
+    if d["domain"] == "nlp": a["x"], a["xo"] = _ps(d["X"])
+    elif d["domain"] == "cv":
+        a["nd"] = np.array([np.asarray(x).ndim for x in d["X"]]); a["shape"] = np.array([list(np.asarray(x).shape) + [0] * (3 - np.asarray(x).ndim) for x in d["X"]])
+        a["px"] = np.concatenate([np.asarray(x, np.uint8).ravel() for x in d["X"]])
+    else: a["x"] = np.asarray(d["X"], np.float64)
+    a["head"], _ = _ps([json.dumps(head, default=_jd)]); return a
+def unpack_ds(z):
+    head = json.loads(_us(z["head"], np.array([0, len(z["head"])]))[0]); y = np.array(_us(z["y"], z["yo"])); dom = head["domain"]
+    if dom == "nlp": X = _us(z["x"], z["xo"])
+    elif dom == "cv":
+        X, p = [], 0
+        for nd, sh in zip(z["nd"], z["shape"]):
+            s = tuple(int(v) for v in sh[:nd]); n = int(np.prod(s)); X.append(z["px"][p:p + n].reshape(s)); p += n
+    else: X = z["x"]
+    return {**head, "X": X, "y": y}
+def _npz(i): return DS_DIR / f"{i}.npz"
+def has_ds(i): return _npz(i).exists() or (DS_DIR / f"{i}.pkl").exists()
 def save_ds(d):
-    d["id"] = uuid.uuid4().hex[:8]; (DS_DIR / f"{d['id']}.pkl").write_bytes(pickle.dumps(d))
+    d["id"] = uuid.uuid4().hex[:8]; np.savez_compressed(_npz(d["id"]), **pack_ds(d))
     ix = _idx_read(); ix[d["id"]] = {"name": d["name"], "domain": d["domain"], "role": d["role"], "n": d["meta"]["n"], "hash": d.get("hash")}; _idx_write(ix); return d["id"]
-def load_ds(i): return pickle.loads((DS_DIR / f"{i}.pkl").read_bytes())
+def load_ds(i):
+    if _npz(i).exists():
+        with np.load(_npz(i), allow_pickle=False) as z: return unpack_ds(z)
+    p = DS_DIR / f"{i}.pkl"; d = pickle.loads(p.read_bytes())          # legacy file written by an older version in this same workspace
+    try: np.savez_compressed(_npz(i), **pack_ds(d)); p.unlink()          # convert once to the safe format
+    except Exception: _npz(i).unlink(missing_ok=True)
+    return d
 def list_ds():
     ix = _idx_read(); ch = False
-    for p in DS_DIR.glob("*.pkl"):
-        if p.stem not in ix: d = pickle.loads(p.read_bytes()); ix[p.stem] = {"name": d["name"], "domain": d["domain"], "role": d["role"], "n": d["meta"]["n"], "hash": d.get("hash")}; ch = True
-    gone = [k for k in ix if not (DS_DIR / f"{k}.pkl").exists()]
+    for p in [*DS_DIR.glob("*.pkl"), *DS_DIR.glob("*.npz")]:
+        if p.stem not in ix: d = load_ds(p.stem); ix[p.stem] = {"name": d["name"], "domain": d["domain"], "role": d["role"], "n": d["meta"]["n"], "hash": d.get("hash")}; ch = True
+    gone = [k for k in ix if not has_ds(k)]
     for k in gone: del ix[k]; ch = True
     if ch: _idx_write(ix)
     return [{"id": k, **{f: v[f] for f in ("name", "domain", "role", "n")}} for k, v in ix.items()]
@@ -450,7 +512,7 @@ def build_ds(domain, name, role, filename, raw, c1="", c2="", max_side=128):
 def finish(domain, name, role, X, y, extra=None):
     h = dhash(X, y)
     for k, v in _idx_read().items():           # identical content already registered -> reuse (keeps experiments comparable)
-        if v.get("hash") == h and v["domain"] == domain and v["role"] == role and (DS_DIR / f"{k}.pkl").exists():
+        if v.get("hash") == h and v["domain"] == domain and v["role"] == role and has_ds(k):
             d = load_ds(k); d["deduplicated"] = True; return d
     cls, cnt = np.unique(y, return_counts=True); meta = {"n": len(y), "classes": dict(zip(map(str, cls), map(int, cnt)))}; w = []
     if domain == "nlp":

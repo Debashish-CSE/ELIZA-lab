@@ -1,5 +1,5 @@
 """python tests/notebook_import_test.py"""
-import os,sys,json,tempfile; os.environ['AIRS_DATA']=tempfile.mkdtemp(); sys.path.insert(0,os.path.join(os.path.dirname(__file__),'..'))
+import os,sys,json,tempfile; os.environ['AIRS_DATA']=tempfile.mkdtemp(); os.environ['ELIZA_TESTING']='1'; sys.path.insert(0,os.path.join(os.path.dirname(__file__),'..'))
 from fastapi.testclient import TestClient
 from backend.app import app
 c=TestClient(app)

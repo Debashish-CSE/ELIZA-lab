@@ -139,7 +139,7 @@ Create a project in **Projects** and pick it in the top bar; new runs are saved 
 
 ## Ensembles, sequence models and storage
 
-Bagging, AdaBoost, extra trees, soft voting, stacking and blending are available in every domain. NLP adds LSTM, BiLSTM and CNN-BiLSTM (use the **Word sequences** feature) and **API embeddings**, which send texts to the provider set under Settings > Assistant. **Settings** lets you choose the folder for datasets, runs and downloaded models; restart to apply.
+Bagging, AdaBoost, extra trees, soft voting, stacking and blending are available in every domain. Voting, stacking and blending choose their base learners from the data: sparse non-negative text features use logistic regression, naive Bayes and a calibrated linear SVM, while dense data uses logistic regression, random forest and extra trees (100 trees each). In a test this took stacking on 3,000 texts from 43 s to about 1 s. NLP adds LSTM, BiLSTM and CNN-BiLSTM (use the **Word sequences** feature) and **API embeddings**, which send texts to the provider set under Settings > Assistant. **Settings** lets you choose the folder for datasets, runs and downloaded models; restart to apply.
 
 ## RAG experiments
 
@@ -149,7 +149,79 @@ The **RAG** tab runs documents, chunking, embeddings, retrieval, answering and e
 
 In **Paper to flow**, upload a paper (.pdf, .txt, .md) and pick the domain. The assistant reads the method and proposes preprocessing, features, model, settings and evaluation. Each step shows the sentence it came from and whether that sentence was found in the paper; anything the app cannot express is listed under *Not reproduced*. Choose **Build this flow**, then add your dataset. Without a model set under Settings > Assistant it falls back to keyword matching, which is much less complete. Only settings stated in the paper are applied; everything else keeps its default. Scanned PDFs, tables and figures are not read. PDFs can also be added in the RAG tab.
 
+**Reproduction scorecard.** Below the plan, **Find reported results** extracts the numbers the paper reports (with the sentence each came from), you can correct them, then **Compare** against any finished run. Each metric gets a verdict: consistent (the reported value lies inside your 95% interval, or within 0.02 when no interval exists), lower or higher than reported, or not measured. The comparison is only fair on the same dataset and split as the paper, and the app reports macro-F1 only. Scorecards are saved with the paper.
+
+## Reliability
+
+Every run is saved when it is queued and again as it progresses, using atomic writes. If the app closes mid-run, that run appears as **interrupted** after the next start, and the **Not finished** panel in Experiments offers **Re-run**. LSTM, BiLSTM and CNN-BiLSTM runs also save a checkpoint after every epoch: if such a run is interrupted, fails or is cancelled, **Resume** in the *Not finished* panel continues from the last finished epoch and ends with exactly the same result as an uninterrupted run (tested on CPU; GPU training may differ slightly). A checkpoint from a different configuration is ignored, finished runs delete their checkpoints, and checkpoints are read with PyTorch's tensors-only loader. Other models, including transformer fine-tuning, are not covered yet and restart from the beginning with **Re-run**. Unreadable run files are skipped instead of breaking the history.
+
+## Research capsules
+
+In **Experiments**, tick runs and choose **Export capsule**: one zip with every spec, seed, result, the software environment, dataset fingerprints (hashes), a results table and a runnable notebook. Data is not included. To check a capsule, import it under **Research capsules**, pick your copy of the dataset (a tick shows when its hash matches the original), and click **Verify**. The run is repeated and compared with the original: *reproduced exactly*, *within 0.01* (with the environment differences that may explain it) or *not reproduced*. Only `manifest.json` is read from an imported capsule, and nothing is extracted to disk.
+
+## Data exploration
+
+**Datasets > Explore data** analyses any registered dataset and lists findings first: class imbalance, tiny classes, duplicates and conflicting labels, words that appear in only one class (possible artefacts), very short or long texts, constant or near-duplicate columns, columns that almost equal the label (possible leakage), extreme values, blank images and lighting differences between classes. Charts and samples follow: text-length histogram and top words per class, label correlations, or image thumbnails. Findings are heuristics: they point at things to check and do not prove a problem.
+
+## Plugins
+
+**Settings > Plugins** installs a Python file that adds preprocessing, feature, augmentation or model steps (see the template there). Steps appear in the workflow as `x_<id>`; a feature plugin may return plain lists. **A plugin is ordinary code with full access to your computer**: it is installed only by you, after an explicit confirmation, and is never installed from a capsule or a paper. Plugins that fail to load are rejected, and a plugin cannot replace an existing step. Capsules that use plugins include the plugin source for you to read and record its checksum; verifying refuses to run if the plugin is missing or has changed. Exported notebooks include the code of any plugin a run used, in its own cell with a warning to read it first, and an exported notebook is tested by executing it outside the app. If a plugin was removed after the run, the notebook says so instead of failing silently.
+
+## Next-experiment advisor
+
+Select a finished run in **Experiments** to see **Suggested next experiments**: for example cross-validation when the score interval is wide, grid search when defaults were used, character n-grams for text, the next model up, an investigation prompt for a weak class, and a warning when test items also appear in training. Each suggestion shows the evidence from your run and its likely cost. **Nothing starts until you press Approve and run**, and a suggested run is linked to its parent. The rules are deterministic guidance to test; they do not promise improvement, and they do not use the assistant model.
+
+## Moving datasets between computers
+
+In **Datasets**, **Export** saves a registered dataset as one `.eliza-dataset.npz` file, and **Import dataset file** registers it on another computer. The file holds plain arrays and a fingerprint; on import the fingerprint is recomputed, and files that were edited or damaged, or that contain pickled objects, are refused. An identical dataset that is already registered is reused, so capsule verification still matches.
+
+## Deploying a model
+
+In **Models**, **Deploy package** downloads a zip with the model, the code it needs, a small prediction server (`serve.py`), a Dockerfile, requirements and a README. Unzip, `pip install -r requirements.txt`, and run `python -m uvicorn serve:app`; send `{"texts": [...]}` (or `rows`, `records`, `images`) to `/predict`. Set `ELIZA_API_KEY` to require an `X-API-Key` header (the Docker image refuses to start without it). Plugins used by the model are bundled. The model file is still a pickle, so run only packages you built yourself; put the server behind HTTPS before exposing it. The package also serves `/drift`, which compares recent text length, unfamiliar-word share, image brightness or column means, and the predicted class mix against the training data (30+ predictions needed; summary numbers are kept in memory only and reset on restart). It flags input shift, not wrong predictions. To measure real accuracy, `/predict` returns an id per prediction; send the true labels later to `/feedback` and read `/performance` (accuracy, macro-F1 with a 95% interval, and a verdict against the research result; 30+ labels, in memory only).
+
+## Python packages
+
+**Settings > Python packages** checks every package in `requirements.txt` (plus PyTorch) against what is installed, marks anything missing or at an unusable version, and **Download lock file** saves the exact installed versions in `requirements.txt` form for reproducing the environment. It cannot install or repair packages itself: it tells you to reinstall the Python engine or run `pip install -r requirements.txt`. Capsule verification already reports environment differences from the original run.
+
+## Resource monitor
+
+The top bar shows live CPU, memory, NVIDIA GPU (read through `nvidia-smi`, so other GPUs are not shown) and free disk space for your data folder, refreshed every 3 seconds while the window is visible. It warns when memory is over 90% full or less than 2 GB is free where data and models are saved. Each run also records its peak process memory (and peak GPU memory when CUDA is used), shown in the run details. The readings describe this computer, not a single run, and CPU load includes other programs.
+
+## Performance
+
+The experiment list opens only the 300 most recently used runs (a **show 300 more** button appears when there are more), so the history stays quick with thousands of runs; with 3,000 runs on disk the list request dropped from about 2 s and 7 MB to about 0.1 s and 0.6 MB (see `tests/scale_test.py`). Run files are parsed once per change, and exports such as *Export capsule* with nothing ticked still include every finished run. Per-run training speed depends on your data and model and has not been benchmarked here.
+
+## Accessibility
+
+An automated axe-core audit (`tests/a11y_audit.py`) of every tab in light and dark mode, the node settings, the command palette and a selected model currently reports no violations. Inputs have accessible names, a page heading is exposed for each tab, the command palette is a labelled dialog, and drag-and-drop always has a click alternative. Automated checks catch only part of what matters: screen-reader and keyboard walkthroughs by real users are still needed.
+
+## Reproducing a notebook
+
+Select an imported notebook and use **Reproduce in ELIZA Lab**: **Build workflow from code** maps the notebook's libraries and calls (for example `TfidfVectorizer`, `LogisticRegression(C=10)`, `cv=5`) to workflow steps, each with the code it came from. Add your dataset, run it, then **Find reported results** reads the metrics the notebook recorded (training-set scores are skipped) and **Compare** scores your run against them. Without an assistant model the mapping is pattern matching and covers common scikit-learn and Keras names only; models and steps the app does not have are listed as not reproduced. A comparison is only fair on the same data and split as the notebook.
+
+## First-run guide
+
+The first time you open the app, an 11-step spotlight tour highlights the real parts of the screen (research area, sidebar, data, pipeline steps, canvas, Run, results, assistant, Ctrl+K). Use the buttons or the ← → keys; Esc leaves. A **Getting started** checklist in the corner then tracks six first steps (add a dataset, choose it in the workflow, run, read results, create a project, ask the assistant), can be collapsed or closed for good, and **Settings > Show welcome tour** replays everything.
+
+## Free AI providers (no model download)
+
+One setting, **Settings > Assistant**, drives every AI feature: the assistant, RAG answers, paper-to-flow, notebook reproduction and claim extraction. Presets, checked against public documentation in December 2026:
+
+| Preset | What you need | Notes |
+|---|---|---|
+| Groq: Qwen | free key from console.groq.com | at last check Qwen3.8 27B and gpt-oss-120b were free (about 30 requests/min); the older Llama model this app used to preset was retired |
+| OpenRouter: free Qwen / any free model | free key from openrouter.ai | free models are rate limited and change often |
+| Google Gemini | free key from aistudio.google.com | `gemini-flash-latest` alias; also offers embeddings for RAG; free-tier prompts may be used by Google |
+| Alibaba Cloud Model Studio | key (free trial quota may apply) | Qwen from its makers |
+| Hugging Face Inference Providers | access token | many open models incl. Qwen; credits depend on your account |
+| Unsloth Studio / Desktop | install it, load a model, create an `sk-unsloth-` key | runs on your computer (one-time model download); serves chat and embeddings through an OpenAI-compatible API on `http://localhost:8888/v1` |
+| Ollama, LM Studio | install and load a model | local |
+
+Free model names change quickly, so press **Refresh model list**: the app asks the provider what exists right now, shows chat models only, lists Qwen and free models first (free is read from the provider's pricing, or `:free` names), and can filter to Qwen. Qwen3-style `<think>` reasoning blocks are removed from answers. A saved key is only ever sent to the address it was saved for. Free tiers can log or train on prompts, so do not send private data; papers, notebooks and RAG passages are sent to the provider you choose. RAG embeddings need a provider with an embeddings endpoint (Gemini, Unsloth, OpenAI-style); Groq has none, and local TF-IDF needs no provider. Fine-tuning with Unsloth (LoRA/QLoRA) is not built into this app: train in Unsloth Studio, serve the result there, and connect it here. These providers were tested against fake servers, not live accounts.
+
 ## Assistant
+
+The assistant panel offers clickable **Try asking** suggestions that match your research area and your progress (for example *How do I get started?* before you have data, *Explain my results* once you have runs). It understands model, preprocessing and feature names (including LSTM, stacking, voting and the other newer models), settings such as "C=10", "3 epochs", "batch size 16" or "300 trees", cross-validation, seeds, grid or random search, and answers "what should I try next?" from the app's advisor. Changes appear on the canvas with an **Undo changes** button, and **a run only starts when you press Run now** (a warning appears for transformer models). If you use a language model (an OpenAI-compatible endpoint or Ollama), its replies are validated against the app's own catalog, so invented steps are dropped; a JSON answer wrapped in text or code fences is still understood, and if the model is unreachable or rejects your key the assistant says so and falls back to built-in mode. These paths are tested against fake servers over HTTP, not against live providers.
 
 Type what you want and the assistant maps it to pipeline steps, hyper-parameters, evaluation protocol and analyses — or ask it to explain your best result. Providers are free only:
 
@@ -223,7 +295,10 @@ python tests/models_test.py          # ensembles; LSTM models run only if PyTorc
 python tests/notebook_import_test.py
 python tests/rag_test.py
 python tests/paper_test.py
+# ... and the other tests/*_test.py scripts; the release workflow runs all of them (PyTorch-dependent ones skip if PyTorch is missing)
 ```
+
+Browser tests (not run on releases): `tests/e2e_journey.py` walks the main user journey in a real browser and `tests/a11y_audit.py` runs an accessibility audit; both are described at the top of each file, and the **Browser tests (manual)** workflow in the Actions tab runs them. That workflow file is untested, so expect to adjust it on first use.
 
 The end-to-end smoke test covers hold-out, caching, k-fold, seeds, ablation, learning curves and run comparison. It needs no GPU or PyTorch (the transformer path uses a stub).
 
@@ -236,6 +311,10 @@ Add a function to the registries in `backend/engine.py` (preprocess, features or
 Contributions are welcome — code, docs, bug reports and feature ideas. Fork the repo, create a branch, make sure the scripts in `tests/` pass, and open a pull request.
 
 ## Security
+
+The local API listens on 127.0.0.1 only and rejects any request whose `Origin` is not the app (blocking cross-site requests) or whose `Host` is not `127.0.0.1`, `localhost` or `[::1]` (blocking DNS-rebinding pages that try to read your data through the browser). Other programs running as you on the same computer are not blocked, since they can read your files anyway; this protects against websites.
+
+The assistant API key is kept in the operating system credential store (Windows Credential Manager) when one is available; an older plain-text key is moved there automatically. If no store exists, it falls back to a file readable only by you. Saved models record a SHA-256 checksum and are refused if the file changes, which catches corruption and tampering. Datasets are now stored as plain-array `.npz` files read without pickle, so a dataset file cannot run code; datasets saved by older versions are converted automatically the first time they are opened. This is not a safe format for models: model files are still Python pickles, so only load models you created yourself, and do not copy in models from other people.
 
 Saved models are Python pickles: **only load models you created or trust.** If you find a vulnerability, please report it privately to the maintainer instead of opening a public issue.
 

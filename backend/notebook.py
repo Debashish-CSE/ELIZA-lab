@@ -1,9 +1,9 @@
 """Export runs as a self-contained, executable Jupyter notebook (the full pipeline code is embedded)."""
 import ast, json, pprint, time, uuid
 from pathlib import Path
-from . import engine as E
+from . import engine as E, plugins as PL
 
-SKIP_FN = {"_home", "_data_root", "save_ds", "load_ds", "list_ds", "build_ds", "finish", "demo", "save_model", "list_models", "predict_items", "_idx_read", "_idx_write", "dhash", "prep_tabular"}
+SKIP_FN = {"pack_ds", "unpack_ds", "_ps", "_us", "_jd", "_npz", "has_ds", "_home", "_data_root", "save_ds", "load_ds", "list_ds", "build_ds", "finish", "demo", "save_model", "list_models", "predict_items", "_idx_read", "_idx_write", "dhash", "prep_tabular"}
 SKIP_VAR = {"ROOT", "RUNS", "DS_DIR", "RUN_DIR", "IDX"}
 
 def toolkit_source():
@@ -25,6 +25,33 @@ def module_source(path):
         if isinstance(n, ast.Expr) or (isinstance(n, ast.ImportFrom) and n.level > 0): continue
         out.append(ast.get_source_segment(src, n))
     return "\n\n".join(out)
+
+PLUGIN_REG = '''import re as _re
+class _Feat:
+    def __init__(self, inner): self.inner = inner
+    def fit(self, X, y=None): self.inner.fit(X, y); return self
+    def transform(self, X):
+        o = self.inner.transform(X)
+        if not hasattr(o, "shape"): o = np.asarray(o, float)
+        return o.reshape(-1, 1) if o.ndim == 1 else o
+    def names(self): return list(self.inner.names()) if hasattr(self.inner, "names") else []
+def _plugin_register(steps):
+    for s in steps:
+        dom, kind, sid = s["domain"], s["kind"], "x_" + _re.sub(r"\\W", "_", str(s["id"]))
+        p = {k: P(v["type"], v["default"], v.get("help", ""), v.get("choices")) for k, v in (s.get("params") or {}).items()}; head = (str(s["label"]), str(s.get("help", "")))
+        if kind == "model": MODELS[sid] = (*head, s["builder"], p, s.get("grid") or {}); DOMAIN_MODELS[dom].append(sid)
+        else: DOMAINS[dom][{"preprocess": 1, "augment": 2, "feature": 3}[kind]][sid] = (*head, s["fn"] if kind != "feature" else (lambda f=s["factory"], **kw: _Feat(f(**kw))), p)'''
+
+def plugin_cells(runs):
+    """Plugin steps are not part of the toolkit, so the notebook carries the plugin code itself."""
+    used = {s["name"] for r in runs for s in r["spec"].get("preprocess", []) + r["spec"].get("features", [])} | {r["spec"]["model"]["name"] for r in runs}
+    files = [f for f, i in PL.LOADED.items() if used & set(i["steps"]) and not i["error"]]; known = {s for i in PL.LOADED.values() for s in i["steps"]}; cells = []
+    missing = sorted(u for u in used if u.startswith("x_") and u not in known)
+    if files or missing:
+        cells.append(md("## 2b. Plugins\nThese experiments use plugin steps. **Plugin code runs with full access to your computer: read each cell before running it.**" + (f"\n\n> Not exported, the plugin is no longer installed: {', '.join(missing)}. Experiments using them will fail." if missing else "")))
+    if files: cells.append(code(PLUGIN_REG, hidden=True))
+    for f in files: cells.append(code(f"# Plugin file: {f}  (sha256 {PL.LOADED[f]['sha256'][:16]}...)\n" + (PL.DIR / f).read_text(encoding="utf-8") + "\n\n_plugin_register(STEPS)"))
+    return cells
 
 def md(t): return {"id": uuid.uuid4().hex[:12], "cell_type": "markdown", "metadata": {}, "source": t.splitlines(True)}
 def code(t, hidden=False):
@@ -123,6 +150,7 @@ def build(runs):
              code(toolkit_source(), hidden=True)]
     if tf or True:
         cells += [md("## 2. Evaluation engine\nMetrics and statistics (bootstrap CIs, calibration), Hugging Face fine-tuning loop, and the experiment core (hold-out / k-fold / repeated seeds, ablation, learning curves)."), code("\n\n".join(module_source(Path(E.__file__).parent / f) for f in ("stats.py", "transformers_ml.py", "core.py")), hidden=True)]
+    cells += plugin_cells(runs)
     cells += [md("## 3. Datasets"), code(DATA_CELL % pprint.pformat(ds, width=110, sort_dicts=False)),
               md("## 4. Experiment runner"), code(RUN_CELL),
               md("## 5. Experiments"), code("SPECS = " + pprint.pformat(specs, width=110, sort_dicts=False) + "\n\n# metrics recorded by ELIZA Lab when the experiments were run\nRECORDED = " + pprint.pformat(rec, width=110, sort_dicts=False) + "\nresults = {}")]
